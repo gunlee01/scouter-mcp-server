@@ -14,6 +14,26 @@ function intToIp(value: number): string {
   return `${(unsigned >>> 24) & 0xFF}.${(unsigned >>> 16) & 0xFF}.${(unsigned >>> 8) & 0xFF}.${unsigned & 0xFF}`;
 }
 
+// COUNTER_PAST_TIME_GROUP returns raw 2-second counter data. The collector reads every
+// 2-second record in the range, so a long range (e.g. a whole day) is very slow and loads
+// the shared collector. Wide ranges must use COUNTER_PAST_DATE_GROUP (5-minute stats,
+// getCounterStat*); 2-second data is for a narrow window around an anomaly.
+export const MAX_REALTIME_COUNTER_RANGE_MS = 2 * 60 * 60 * 1000;
+
+function assertRealtimeCounterRange(params?: Record<string, SValue>): void {
+  const stime = Number(params?.["stime"]);
+  const etime = Number(params?.["etime"]);
+  const range = etime - stime;
+  if (!Number.isFinite(range) || range > MAX_REALTIME_COUNTER_RANGE_MS) {
+    const minutes = Number.isFinite(range) ? Math.round(range / 60_000) : "unknown";
+    throw new Error(
+      `2-second counter query refused: range ${minutes} min exceeds the ${MAX_REALTIME_COUNTER_RANGE_MS / 60_000} min limit. ` +
+      "Use 5-minute data (getCounterStat / getCounterStatByObjHashes, or get_counter_trend with a range over 2h) " +
+      "to find the anomaly, then query 2-second data only for a narrow window around it (e.g. +-10 min).",
+    );
+  }
+}
+
 export class TcpClient implements ScouterClient {
   private conn: ScouterTcpConnection;
   private textCache = new Map<string, Map<number, string>>();
@@ -23,6 +43,7 @@ export class TcpClient implements ScouterClient {
   }
 
   private async req(cmd: string, params?: Record<string, SValue>): Promise<Pack[]> {
+    if (cmd === RequestCmd.COUNTER_PAST_TIME_GROUP) assertRealtimeCounterRange(params);
     return this.conn.request(cmd, params);
   }
 

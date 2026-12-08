@@ -11,7 +11,7 @@ export const params = {
   counter: z.string().describe("Counter name: TPS, ElapsedTime, Elapsed90%, ActiveService, ErrorRate, HeapUsed, HeapTotal, ProcCpu, GcCount, GcTime, Cpu, Mem, etc."),
   obj_type: z.string().optional().describe("Object type filter (e.g., 'tomcat'). Ignored if obj_hashes is provided."),
   obj_hashes: z.string().optional().describe("Comma-separated object hashes for specific agents. Overrides obj_type."),
-  latest_sec: z.number().optional().describe("Get counter values for the latest N seconds. When provided, start_time/end_time are ignored."),
+  latest_sec: z.number().optional().describe("Get 2-second counter values for the latest N seconds (at most 7200; longer is refused). When provided, start_time/end_time are ignored."),
   start_time: z.string().optional().describe("Start time. Defaults to 30 minutes ago."),
   end_time: z.string().optional().describe("End time. Defaults to now."),
 };

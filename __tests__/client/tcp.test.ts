@@ -1045,6 +1045,45 @@ describe("TcpClient - by-objHashes counter variants", () => {
     expect(result).toEqual([{ objHash: 5, objName: "app5", valueList: [{ time: 1, value: 9 }] }]);
   });
 
+  it("getCounterHistoryByObjHashes refuses a 2-second range over 2h without sending the counter request", async () => {
+    const client = newClient();
+    const p = invoke(
+      () => client.getCounterHistoryByObjHashes("cpu", "5", 0, 2 * 60 * 60 * 1000 + 1),
+      [
+        loginSuccessResponse(1),
+        objectsResponse([{ objType: "java", objHash: 5, objName: "app5", address: "a", alive: true }]),
+      ],
+    );
+    await expect(p).rejects.toThrow(/2-second counter query refused: range 120 min exceeds the 120 min limit/);
+    const sent = Buffer.concat(sockets.at(-1)!.written).toString("latin1");
+    expect(sent).not.toContain(RequestCmd.COUNTER_PAST_TIME_GROUP);
+  });
+
+  it("getCounterHistoryByObjHashes allows exactly 2h of 2-second data", async () => {
+    const client = newClient();
+    const result = await invoke(
+      () => client.getCounterHistoryByObjHashes("cpu", "5", 0, 2 * 60 * 60 * 1000),
+      [
+        loginSuccessResponse(1),
+        objectsResponse([{ objType: "java", objHash: 5, objName: "app5", address: "a", alive: true }]),
+        mapPackResponse({ objHash: 5, time: [1], value: [9] }),
+      ],
+    );
+    expect(result).toEqual([{ objHash: 5, objName: "app5", valueList: [{ time: 1, value: 9 }] }]);
+  });
+
+  it("getLatestCounter refuses latest_sec over 2h", async () => {
+    const client = newClient();
+    const p = invoke(
+      () => client.getLatestCounter("cpu", "java", 24 * 60 * 60),
+      [
+        loginSuccessResponse(1),
+        objectsResponse([{ objType: "java", objHash: 1, objName: "app1", address: "a", alive: true }]),
+      ],
+    );
+    await expect(p).rejects.toThrow(/range 1440 min exceeds/);
+  });
+
   it("getCounterStatByObjHashes uses the explicit hash list", async () => {
     const client = newClient();
     const result = await invoke(
