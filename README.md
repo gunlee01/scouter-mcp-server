@@ -43,6 +43,7 @@ Set environment variables to point at your Scouter collector:
 | `SCOUTER_API_PASSWORD` | API login password | |
 | `SCOUTER_TCP_HOST` | TCP direct connection host | |
 | `SCOUTER_TCP_PORT` | TCP direct connection port | `6100` |
+| `SCOUTER_SERVERS` | Several named collectors, e.g. `sp=host:6110,data=host:6120` (see [Multiple collectors](#multiple-collectors)). Overrides the single-server variables. | |
 | `SCOUTER_ENABLE_WRITE` | Set to `true` to enable write tools | *(disabled)* |
 | `SCOUTER_MASK_PII` | Set to `false` to disable PII masking in responses (IP, login, userAgent, SQL params) | `true` |
 
@@ -122,6 +123,33 @@ claude mcp add scouter -s user \
   -e SCOUTER_API_PASSWORD=your-password \
   -- npx -y scouter-mcp-server
 ```
+
+### Multiple collectors
+
+One server process can query several Scouter collectors. Set `SCOUTER_SERVERS` to a comma-separated list of `<name>=<address>` entries; the address is `host:port` for TCP or an `http(s)://` webapp URL for HTTP, and both can be mixed:
+
+```bash
+claude mcp add scouter -s user \
+  -e SCOUTER_SERVERS="sp=scouter.example.com:6110,data=scouter.example.com:6120,world=scouter.example.com:6100" \
+  -e SCOUTER_API_ID=admin \
+  -e SCOUTER_API_PASSWORD=your-password \
+  -- npx -y scouter-mcp-server
+```
+
+- All servers use `SCOUTER_API_ID` / `SCOUTER_API_PASSWORD`. To override them for one server, set `SCOUTER_API_ID_<NAME>` / `SCOUTER_API_PASSWORD_<NAME>` (name upper-cased, `-` as `_`, e.g. `SCOUTER_API_ID_DATA`).
+- When `SCOUTER_SERVERS` is set, `SCOUTER_TCP_HOST`, `SCOUTER_TCP_PORT` and `SCOUTER_API_URL` are ignored. When it is not set, the server behaves exactly as before (one collector, no `server` argument).
+- Each server keeps its own connection, login session, text cache and object list cache (30 s).
+
+Every tool then takes an optional `server` argument (one of the configured names). Without it, a call is routed as follows:
+
+| Call | Routing |
+|------|---------|
+| Names an object (`obj_hash`, `obj_hashes`, or `obj_type`) | Goes to the server whose object list has it. If several servers have it, the one with alive objects wins; if still ambiguous or not found, the call fails with the candidates. |
+| Overview / summary tools without an object (`get_system_overview`, `diagnose_performance`, `get_counter_trend`, `list_active_services`, `search_transactions`, `get_*_summary`, `get_sql_analysis`, `get_interaction_counters`, `get_visitor_stats`, `get_alert_scripting`, `get_configure`, `get_server_info`, `get_host_info`, `get_distributed_trace`, `get_raw_xlog` search) | Runs on every server and returns `{ servers, byServer: { <name>: <result> }, warnings }`. A failing server becomes a warning. If the combined output exceeds the response limit, the largest lists are shortened and a `note` says so. |
+| txid / hash lookups (`get_transaction_detail`, `get_raw_profile`, `get_raw_xlog` single/gxid, `lookup_text`) | Runs on every server and returns the first result, in configured order, that holds data, tagged with `server`. If none has it, returns the first server's result with `notFoundOnServers`. |
+| Realtime polling with non-zero `xlog_loop`/`xlog_index`, and write tools without an object | Requires `server`. Write tools never fan out. |
+
+Single-server results carry a `server` field naming the server that answered.
 
 ## Tools
 
@@ -225,7 +253,8 @@ claude mcp add scouter -s user \
 scouter.mcp/
 ├── index.ts                 # Entry point — stdio transport + SIGINT handler
 ├── server/
-│   └── index.ts             # createServer() factory → { server, cleanup }
+│   ├── index.ts             # createServer() factory → { server, cleanup }
+│   └── routing.ts           # Multi-collector routing (`server` argument, fan-out, first hit)
 ├── tools/
 │   ├── index.ts             # registerAllTools() hub — explicit imports of all tools
 │   ├── shared-utils.ts      # Hash resolution, SQL param binding
@@ -233,6 +262,7 @@ scouter.mcp/
 ├── client/
 │   ├── index.ts             # Client facade — exports client, jsonStringify, catchWarn
 │   ├── interface.ts         # ScouterClient interface + types
+│   ├── servers.ts           # Collector config (SCOUTER_SERVERS) and per-server registry
 │   ├── http.ts              # HTTP/REST implementation
 │   └── tcp.ts               # TCP binary protocol implementation
 ├── protocol/

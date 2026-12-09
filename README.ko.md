@@ -43,6 +43,7 @@ Scouter 수집 서버를 가리키도록 환경 변수를 설정합니다:
 | `SCOUTER_API_PASSWORD` | API 로그인 비밀번호 | |
 | `SCOUTER_TCP_HOST` | TCP 직접 연결 호스트 | |
 | `SCOUTER_TCP_PORT` | TCP 직접 연결 포트 | `6100` |
+| `SCOUTER_SERVERS` | 이름을 붙인 여러 수집 서버. 예: `sp=host:6110,data=host:6120` ([여러 수집 서버 연결](#여러-수집-서버-연결) 참고). 단일 서버 변수보다 우선합니다. | |
 | `SCOUTER_ENABLE_WRITE` | `true`로 설정 시 쓰기 도구 활성화 | *(비활성)* |
 | `SCOUTER_MASK_PII` | `false`로 설정 시 PII 마스킹 비활성화 (IP, 로그인, UserAgent, SQL 파라미터) | `true` |
 
@@ -122,6 +123,33 @@ claude mcp add scouter -s user \
   -e SCOUTER_API_PASSWORD=your-password \
   -- npx -y scouter-mcp-server
 ```
+
+### 여러 수집 서버 연결
+
+서버 프로세스 하나로 여러 Scouter 수집 서버(collector)를 조회할 수 있습니다. `SCOUTER_SERVERS`에 `<이름>=<주소>` 항목을 쉼표로 구분해 지정합니다. 주소는 TCP면 `host:port`, HTTP면 `http(s)://` webapp URL이며, 두 방식을 섞어 쓸 수 있습니다.
+
+```bash
+claude mcp add scouter -s user \
+  -e SCOUTER_SERVERS="sp=scouter.example.com:6110,data=scouter.example.com:6120,world=scouter.example.com:6100" \
+  -e SCOUTER_API_ID=admin \
+  -e SCOUTER_API_PASSWORD=your-password \
+  -- npx -y scouter-mcp-server
+```
+
+- 모든 서버가 `SCOUTER_API_ID`·`SCOUTER_API_PASSWORD`를 함께 사용합니다. 특정 서버만 다른 계정을 쓰려면 `SCOUTER_API_ID_<이름>`·`SCOUTER_API_PASSWORD_<이름>`을 설정합니다. 이름은 대문자로 쓰고 `-`는 `_`로 바꿉니다(예: `SCOUTER_API_ID_DATA`).
+- `SCOUTER_SERVERS`를 설정하면 `SCOUTER_TCP_HOST`, `SCOUTER_TCP_PORT`, `SCOUTER_API_URL`은 무시됩니다. 설정하지 않으면 기존과 똑같이 동작합니다(수집 서버 1대, `server` 인자 없음).
+- 서버마다 연결, 로그인 세션, 텍스트 캐시, 객체 목록 캐시(30초)를 따로 유지합니다.
+
+이때 모든 도구에 선택 인자 `server`(설정한 서버 이름 중 하나)가 추가됩니다. `server`를 생략하면 다음 규칙으로 서버를 고릅니다.
+
+| 호출 | 라우팅 규칙 |
+|------|-------------|
+| 객체 지정(`obj_hash`, `obj_hashes`, `obj_type`) | 객체 목록에 해당 객체가 있는 서버로 보냅니다. 여러 서버에 있으면 살아 있는 객체가 있는 서버를 고릅니다. 그래도 여러 대이거나 어느 서버에도 없으면 후보 목록과 함께 오류를 반환합니다. |
+| 객체를 지정하지 않은 개요·요약 도구(`get_system_overview`, `diagnose_performance`, `get_counter_trend`, `list_active_services`, `search_transactions`, `get_*_summary`, `get_sql_analysis`, `get_interaction_counters`, `get_visitor_stats`, `get_alert_scripting`, `get_configure`, `get_server_info`, `get_host_info`, `get_distributed_trace`, `get_raw_xlog` search 모드) | 모든 서버에 실행하고 `{ servers, byServer: { <이름>: <결과> }, warnings }`를 반환합니다. 실패한 서버는 경고로 표시합니다. 합친 결과가 응답 한도를 넘으면 가장 큰 목록부터 줄이고 `note`에 그 사실을 적습니다. |
+| txid·해시 조회(`get_transaction_detail`, `get_raw_profile`, `get_raw_xlog` single·gxid 모드, `lookup_text`) | 모든 서버에 실행하고, 설정 순서상 데이터가 있는 첫 결과를 `server` 필드와 함께 반환합니다. 어느 서버에도 없으면 첫 서버의 결과에 `notFoundOnServers`를 붙여 반환합니다. |
+| `xlog_loop`·`xlog_index`가 0이 아닌 실시간 조회, 객체를 지정하지 않은 쓰기 도구 | `server`를 지정해야 합니다. 쓰기 도구는 여러 서버에 동시에 실행하지 않습니다. |
+
+서버 한 대가 응답한 결과에는 응답한 서버 이름이 `server` 필드로 들어갑니다.
 
 ## 도구 목록
 
@@ -225,7 +253,8 @@ claude mcp add scouter -s user \
 scouter.mcp/
 ├── index.ts                 # 진입점 — stdio 전송 + SIGINT 처리
 ├── server/
-│   └── index.ts             # createServer() 팩토리 → { server, cleanup }
+│   ├── index.ts             # createServer() 팩토리 → { server, cleanup }
+│   └── routing.ts           # 여러 수집 서버 라우팅(`server` 인자, 전체 조회, 첫 결과 선택)
 ├── tools/
 │   ├── index.ts             # registerAllTools() 허브 — 전체 도구 명시적 import
 │   ├── shared-utils.ts      # 해시 해석, SQL 파라미터 바인딩
@@ -233,6 +262,7 @@ scouter.mcp/
 ├── client/
 │   ├── index.ts             # 클라이언트 파사드 — client, jsonStringify, catchWarn 등
 │   ├── interface.ts         # ScouterClient 인터페이스 + 타입
+│   ├── servers.ts           # 수집 서버 설정(SCOUTER_SERVERS)과 서버별 레지스트리
 │   ├── http.ts              # HTTP/REST 구현체
 │   └── tcp.ts               # TCP 바이너리 프로토콜 구현체
 ├── protocol/

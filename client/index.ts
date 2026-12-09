@@ -1,41 +1,44 @@
-import { HttpClient } from "./http.js";
-import { TcpClient } from "./tcp.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { type ServerEntry, getRegistry, activeServer } from "./servers.js";
 import { UnsupportedOperationError } from "./interface.js";
 import type { ScouterClient, ScouterObject } from "./interface.js";
 
 export type { ScouterClient, ScouterObject };
 export { UnsupportedOperationError };
 
-const MAX_RESPONSE_CHARS = 80_000;
+export const MAX_RESPONSE_CHARS = 80_000;
 
-function detectProtocol(): "tcp" | "http" {
-  if (process.env.SCOUTER_TCP_HOST) return "tcp";
-  if (process.env.SCOUTER_API_URL) return "http";
-  return "http";
+const untruncated = new AsyncLocalStorage<boolean>();
+
+/**
+ * Runs fn with jsonStringify truncation turned off. Used when several collectors' results are
+ * combined: the combined output is size-limited instead of each part.
+ */
+export function withoutTruncation<T>(fn: () => T): T {
+  return untruncated.run(true, fn);
 }
 
-function createClient(): ScouterClient {
-  const protocol = detectProtocol();
-  const apiId = process.env.SCOUTER_API_ID || "";
-  const apiPassword = process.env.SCOUTER_API_PASSWORD || "";
-
-  if (protocol === "tcp") {
-    const host = process.env.SCOUTER_TCP_HOST || "localhost";
-    const port = Number(process.env.SCOUTER_TCP_PORT || "6100");
-    return new TcpClient(host, port, apiId, apiPassword);
-  }
-
-  const apiUrl = process.env.SCOUTER_API_URL || "http://localhost:6180";
-  return new HttpClient(`${apiUrl}/scouter/v1`, apiId, apiPassword);
+function currentServer(): ServerEntry {
+  return activeServer() ?? getRegistry().first();
 }
 
-export const client: ScouterClient = createClient();
+/**
+ * Client of the active collector. Inside runWithServer() calls go to that collector;
+ * outside (single-server mode) they go to the only configured collector.
+ */
+export const client: ScouterClient = new Proxy({} as ScouterClient, {
+  get(_target, prop) {
+    const target = currentServer().client as unknown as Record<PropertyKey, unknown>;
+    const value = target[prop];
+    return typeof value === "function" ? value.bind(target) : value;
+  },
+});
 
 export function jsonStringify(obj: unknown): string {
   const json = JSON.stringify(obj, (_key, value) =>
     typeof value === "bigint" ? value.toString() : value
   , 2);
-  if (json.length <= MAX_RESPONSE_CHARS) return json;
+  if (json.length <= MAX_RESPONSE_CHARS || untruncated.getStore()) return json;
   return json.slice(0, MAX_RESPONSE_CHARS) + "\n... (truncated, total " + json.length + " chars)";
 }
 
@@ -49,17 +52,9 @@ export async function catchWarn<T>(promise: Promise<T>, fallback: T, warnings: s
   }
 }
 
-let cachedObjTypes: string[] | null = null;
-let cacheTimestamp = 0;
-const CACHE_TTL = 30_000;
-
 export async function discoverObjTypes(): Promise<string[]> {
-  const elapsed = Date.now() - cacheTimestamp;
-  if (cachedObjTypes && elapsed < CACHE_TTL) return cachedObjTypes;
-  const objects = await client.getObjects();
-  cachedObjTypes = [...new Set(objects.filter(o => o.alive).map(o => o.objType))];
-  cacheTimestamp = Date.now();
-  return cachedObjTypes;
+  const objects = await currentServer().getCachedObjects();
+  return [...new Set(objects.filter(o => o.alive).map(o => o.objType))];
 }
 
 export async function resolveObjType(objType: string | undefined): Promise<string[]> {

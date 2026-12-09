@@ -1,4 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { getRegistry, type ServerRegistry } from "../client/servers.js";
+import { withRouting } from "../server/routing.js";
 
 import { register as registerControlThread } from "./control-thread.js";
 import { register as registerDiagnosePerformance } from "./diagnose-performance.js";
@@ -36,7 +38,9 @@ export function isWriteEnabled(): boolean {
   return process.env.SCOUTER_ENABLE_WRITE === "true";
 }
 
-export function registerAllTools(server: McpServer): void {
+export function registerAllTools(mcpServer: McpServer, registry: ServerRegistry = getRegistry()): void {
+  // Multi-server mode (SCOUTER_SERVERS): every tool gets a `server` argument and routed calls.
+  const server = registry.multi ? withRouting(mcpServer, registry) : mcpServer;
   registerGetSystemOverview(server);
   registerDiagnosePerformance(server);
   registerGetCounterTrend(server);
